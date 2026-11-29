@@ -4,6 +4,15 @@
 /// Fill at most one second of lost packets; a longer hole is a dead link or a pause.
 pub(crate) const MAX_FILL_FRAMES: u64 = 50;
 
+/// The voice's silence frame is 3 bytes (TOC + a 2-byte near-silent CELT frame); a lost
+/// packet's filler is a lone TOC byte. Anything longer carries speech.
+pub(crate) const SILENCE_MAX_BYTES: usize = 3;
+
+/// Whether an inbound Opus frame carries speech rather than the voice's silence.
+pub(crate) fn is_speech(frame: &[u8]) -> bool {
+    frame.len() > SILENCE_MAX_BYTES
+}
+
 /// The inbound Opus frames, in order. A hole left by a lost packet (str0m negotiates NACK
 /// only for video, so audio loss is not retransmitted) is filled with zero-length frames:
 /// per RFC 6716 §3.2.1 the decoder treats those as lost and conceals them, so the timeline
@@ -38,16 +47,27 @@ impl Recorder {
         self.next_ts = Some(ts + opus_frame_samples_48k(frame));
         self.frames.push(frame.to_vec());
     }
+
+    /// Drop the silence after the last spoken frame, keeping `keep` frames of it so the
+    /// voice doesn't end on a cut. A recording with no speech at all is left as is.
+    pub(crate) fn trim_silent_tail(&mut self, keep: usize) {
+        if let Some(last) = self.frames.iter().rposition(|f| is_speech(f)) {
+            self.frames
+                .truncate((last + 1 + keep).min(self.frames.len()));
+        }
+    }
 }
 
-/// Mux the collected Opus frames into an Ogg/Opus container, or fail if the call produced
-/// no audio.
+/// Mux a completed recording only if it contains speech.
 pub(crate) fn finish(
     rec: Recorder,
     transcript: Option<String>,
 ) -> Result<(Vec<u8>, Option<String>), String> {
     if rec.frames.is_empty() {
         return Err("the call produced no audio".into());
+    }
+    if !rec.frames.iter().any(|frame| is_speech(frame)) {
+        return Err("the voice call produced only silence".into());
     }
     Ok((build_ogg(&rec.frames)?, transcript))
 }
@@ -130,7 +150,7 @@ pub(crate) fn opus_frame_samples_48k(pkt: &[u8]) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Recorder, build_ogg, opus_frame_samples_48k};
+    use super::{Recorder, build_ogg, finish, opus_frame_samples_48k};
     use crate::call::SILENCE_FRAME;
 
     #[test]
@@ -141,6 +161,46 @@ mod tests {
         assert_eq!(opus_frame_samples_48k(&[0x18]), 2880); // config 3 -> SILK NB 60 ms
         assert_eq!(opus_frame_samples_48k(&[0x01]), 960); // config 0 (480), count code 1 -> 2 frames
         assert_eq!(opus_frame_samples_48k(&[]), 0);
+    }
+
+    #[test]
+    fn a_completed_recording_must_contain_speech() {
+        let mut rec = Recorder::default();
+        rec.push(0, &SILENCE_FRAME);
+        assert_eq!(
+            finish(rec, None).unwrap_err(),
+            "the voice call produced only silence"
+        );
+
+        let mut rec = Recorder::default();
+        rec.push(0, &SILENCE_FRAME);
+        rec.push(960, &[0xd8, 1, 2, 3]);
+        let (audio, transcript) = finish(rec, Some("test".into())).unwrap();
+        assert!(audio.starts_with(b"OggS"));
+        assert_eq!(transcript.as_deref(), Some("test"));
+    }
+
+    #[test]
+    fn the_silent_tail_is_trimmed_after_the_last_spoken_frame() {
+        let mut rec = Recorder {
+            frames: vec![vec![0xd8, 0xff, 0xfe]; 2],
+            ..Default::default()
+        };
+        rec.frames.push(vec![0xd8, 1, 2, 3, 4]);
+        rec.frames.extend(vec![vec![0xd8, 0xff, 0xfe]; 500]);
+        rec.trim_silent_tail(15);
+        assert_eq!(rec.frames.len(), 3 + 15);
+
+        let mut silent = Recorder {
+            frames: vec![vec![0xd8, 0xff, 0xfe]; 40],
+            ..Default::default()
+        };
+        silent.trim_silent_tail(15);
+        assert_eq!(
+            silent.frames.len(),
+            40,
+            "no speech: nothing to anchor a trim on"
+        );
     }
 
     #[test]
