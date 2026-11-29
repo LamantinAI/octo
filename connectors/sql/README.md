@@ -57,7 +57,10 @@ Semantic metadata allows `description`, `units`, `null_meaning`, `enumeration`, 
 
 ## Supported SQL and approval
 
-One complete top-level AST statement is required. SQLite trigger bodies may contain several internal statements. Supported native forms include SELECT/CTEs/joins/aggregates, INSERT, conflict INSERT/UPSERT/REPLACE, scoped UPDATE, DELETE, CREATE table/index/view/trigger, DROP objects, and ALTER TABLE ADD COLUMN, RENAME TABLE/COLUMN, DROP COLUMN. SQLite and parser errors remain explicit; unsupported ALTER variants, virtual tables/modules, arbitrary UDFs and unknown functions are rejected. The function allowlist lives in `engine/ast.rs`.
+One complete top-level AST statement is required. SQLite trigger bodies may contain several internal statements. Supported native forms include SELECT/CTEs/joins/aggregates, INSERT, conflict INSERT/UPSERT/REPLACE, scoped UPDATE, DELETE, CREATE table/index/view/trigger, DROP objects, and ALTER TABLE ADD COLUMN, RENAME TABLE/COLUMN, DROP COLUMN. SQLite and parser errors remain explicit. Unsupported ALTER variants, virtual tables/modules, arbitrary UDFs and unknown functions are rejected. The function allowlist lives in `engine/functions.rs`.
+
+Validation triggers may use SQLite's built-in `RAISE(ABORT, 'message')` with a
+string literal. It aborts the statement and reports the constraint error.
 
 A scoped UPDATE with an equality predicate against values/parameters may run under the actual-effect limit. Broad or unclassified UPDATE, UPSERT, REPLACE, every DELETE, DROP and DROP COLUMN require one-time human confirmation. Native authorization rechecks trigger, view and foreign-key effects; hidden DELETE and indirect UPDATE cannot inherit approval from trigger creation. Stored conflict and update effects are classified conservatively.
 

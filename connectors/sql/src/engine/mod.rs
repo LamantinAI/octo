@@ -2,6 +2,7 @@
 mod ast;
 mod authorization;
 mod driver;
+mod functions;
 mod native;
 
 pub use driver::Engine;
@@ -217,6 +218,71 @@ mod tests {
             2
         );
         assert!(engine.analyze(&mut conn, &policy(), "CREATE TRIGGER s_test__evil AFTER INSERT ON s_test__items BEGIN DELETE FROM __octo_sql_catalog; END").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn validation_trigger_can_abort_a_statement_without_leaving_partial_writes() {
+        let (_dir, engine, mut conn) = setup(Settings::default()).await;
+        execute(
+            &engine,
+            &mut conn,
+            "CREATE TABLE s_test__allocations(amount INTEGER NOT NULL)",
+            false,
+        )
+        .await
+        .unwrap();
+        execute(
+            &engine,
+            &mut conn,
+            "CREATE TRIGGER s_test__guard BEFORE INSERT ON s_test__allocations
+             WHEN NEW.amount + coalesce((SELECT sum(amount) FROM s_test__allocations), 0) > 10
+             BEGIN SELECT RAISE(ABORT, 'allocation exceeds limit'); END",
+            false,
+        )
+        .await
+        .unwrap();
+        execute(
+            &engine,
+            &mut conn,
+            "INSERT INTO s_test__allocations VALUES (6)",
+            false,
+        )
+        .await
+        .unwrap();
+        let result = execute(
+            &engine,
+            &mut conn,
+            "INSERT INTO s_test__allocations VALUES (1), (4)",
+            false,
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(EngineError::Sqlite(message)) if message == "allocation exceeds limit"
+        ));
+        let result = execute(
+            &engine,
+            &mut conn,
+            "SELECT amount FROM s_test__allocations",
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.rows, vec![vec![SqlParam::Integer(6)]]);
+
+        for sql in [
+            "SELECT RAISE(ABORT, 'outside a trigger')",
+            "CREATE TRIGGER s_test__unsafe BEFORE INSERT ON s_test__allocations
+             BEGIN SELECT RAISE(IGNORE); END",
+            "CREATE TRIGGER s_test__unsafe BEFORE INSERT ON s_test__allocations
+             WHEN (SELECT amount FROM s_other__allocations LIMIT 1) > 10
+             BEGIN SELECT RAISE(ABORT, 'cross-store condition'); END",
+        ] {
+            assert!(matches!(
+                engine.analyze(&mut conn, &policy(), sql).await,
+                Err(EngineError::Denied(_))
+            ));
+        }
     }
 
     #[tokio::test]

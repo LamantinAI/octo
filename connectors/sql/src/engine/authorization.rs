@@ -21,7 +21,7 @@ use libsqlite3_sys::{
 
 use super::{
     Analysis, Cancellation, EngineError, NativeLimits, Policy,
-    ast::allowed_function,
+    functions::allowed_function,
     native::{error, text},
 };
 

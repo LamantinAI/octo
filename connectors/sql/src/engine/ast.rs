@@ -10,7 +10,10 @@ use sqlparser::{
     parser::Parser,
 };
 
-use super::{Analysis, EngineError, NativeLimits, Policy};
+use super::{
+    Analysis, EngineError, NativeLimits, Policy,
+    functions::{allowed_function, is_trigger_abort},
+};
 
 pub(super) fn analyze(
     sql: &str,
@@ -35,6 +38,7 @@ pub(super) fn analyze(
         policy,
         analysis: Analysis::default(),
         ctes: Vec::new(),
+        in_trigger: matches!(statements[0], Statement::CreateTrigger(_)),
     };
     if let ControlFlow::Break(error) = statements[0].visit(&mut checker) {
         return Err(error);
@@ -46,6 +50,7 @@ struct Checker<'a> {
     policy: &'a Policy,
     analysis: Analysis,
     ctes: Vec<BTreeSet<String>>,
+    in_trigger: bool,
 }
 impl Checker<'_> {
     fn name(&mut self, name: &ObjectName) -> ControlFlow<EngineError> {
@@ -93,7 +98,8 @@ impl Visitor for Checker<'_> {
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
         if let Expr::Function(f) = expr {
             let function = f.name.to_string().to_ascii_lowercase();
-            if !allowed_function(&function) {
+            let trigger_abort = self.in_trigger && function == "raise" && is_trigger_abort(f);
+            if !trigger_abort && !allowed_function(&function) {
                 return ControlFlow::Break(EngineError::Denied(format!("function {function}")));
             }
             self.analysis.functions.insert(function);
@@ -257,70 +263,4 @@ fn scoped_predicate(expr: &Expr) -> bool {
         }
         _ => false,
     }
-}
-
-pub(super) fn allowed_function(name: &str) -> bool {
-    matches!(
-        name,
-        "abs"
-            | "avg"
-            | "count"
-            | "sum"
-            | "total"
-            | "min"
-            | "max"
-            | "round"
-            | "coalesce"
-            | "ifnull"
-            | "nullif"
-            | "iif"
-            | "length"
-            | "octet_length"
-            | "lower"
-            | "upper"
-            | "trim"
-            | "ltrim"
-            | "rtrim"
-            | "substr"
-            | "substring"
-            | "replace"
-            | "instr"
-            | "typeof"
-            | "unicode"
-            | "char"
-            | "hex"
-            | "unhex"
-            | "quote"
-            | "concat"
-            | "concat_ws"
-            | "like"
-            | "glob"
-            | "date"
-            | "time"
-            | "datetime"
-            | "julianday"
-            | "unixepoch"
-            | "strftime"
-            | "timediff"
-            | "current_date"
-            | "current_time"
-            | "current_timestamp"
-            | "json"
-            | "json_array"
-            | "json_object"
-            | "json_extract"
-            | "json_type"
-            | "json_valid"
-            | "json_quote"
-            | "json_array_length"
-            | "json_group_array"
-            | "json_group_object"
-            | "row_number"
-            | "rank"
-            | "dense_rank"
-            | "lag"
-            | "lead"
-            | "first_value"
-            | "last_value"
-    )
 }
