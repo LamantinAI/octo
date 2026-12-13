@@ -15,7 +15,7 @@ owner/admin is automatically allowed; other add events do not grant access.
 Telegram migration service events transfer group access/mode to the new ID.
 
 The connector reports addressing; **the assembly decides whether to think**.
-It recognizes Telegram mention entities, replies to the bot, name prefixes from
+It recognizes Telegram mention entities, replies to the bot, whole-word names from
 `address_names` (plus the bot's first name), registered bare commands, and explicit
 `/command@this_bot`. Commands addressed to another bot are dropped. Forwarded
 content does not count as name/mention addressing. Albums and forwarded bursts
