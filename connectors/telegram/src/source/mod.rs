@@ -224,19 +224,37 @@ pub(super) fn addressed(
     {
         return true;
     }
-    let text = text.trim_start().to_lowercase();
+    let text = text.to_lowercase();
     names
         .iter()
         .map(|name| name.trim().to_lowercase())
         .filter(|name| !name.is_empty())
-        .any(|name| {
-            text.strip_prefix(&name).is_some_and(|tail| {
-                tail.is_empty()
-                    || tail.starts_with(|c: char| {
-                        c.is_whitespace() || matches!(c, ',' | ':' | '!' | '?' | '.')
-                    })
-            })
-        })
+        .any(|name| contains_address_name(&text, &name))
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn contains_address_name(text: &str, name: &str) -> bool {
+    let mut offset = 0;
+    while let Some(pos) = text[offset..].find(name) {
+        let start = offset + pos;
+        let end = start + name.len();
+        let left_ok = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_word_char(c));
+        let right_ok = text[end..].chars().next().is_none_or(|c| !is_word_char(c));
+        if left_ok && right_ok {
+            return true;
+        }
+        let Some(ch) = text[start..].chars().next() else {
+            break;
+        };
+        offset = start + ch.len_utf8();
+    }
+    false
 }
 
 /// Authorize chat AND actor independently; a group grant never becomes an owner grant.
@@ -555,5 +573,62 @@ mod tests {
             crate::inbound::coalesce_key(&album(1), "-42"),
             crate::inbound::coalesce_key(&album(2), "-42")
         );
+    }
+
+    #[test]
+    fn address_names_match_whole_words_case_insensitively_anywhere_in_message() {
+        let commands = CommandCatalog::default();
+        let names = vec!["Bot".into(), "Бот".into()];
+        let check = |text: &str| {
+            addressed(
+                &message(2, text),
+                UserId(99),
+                "helper_bot",
+                &names,
+                &commands,
+            )
+        };
+
+        assert!(check("Bot, help"));
+        assert!(check("Привет, Bot, помоги"));
+        assert!(check("Подскажи, Bot"));
+        assert!(check("Подскажи, BOT?"));
+        assert!(check("Слушай, бот, подскажи"));
+        assert!(check("Подскажи, Бот"));
+        assert!(check("(Bot)"));
+        assert!(check("«Бот»"));
+        assert!(check("Robot, hey Bot!"));
+
+        assert!(!check("Robot"));
+        assert!(!check("Botanist"));
+        assert!(!check("my_bot"));
+        assert!(!check("bot_helper"));
+        assert!(!check("Hey @other_bot help"));
+        assert!(!check("Робот"));
+        assert!(!check("Ботаника"));
+
+        let mut photo_caption = serde_json::to_value(message(2, "unused")).unwrap();
+        photo_caption.as_object_mut().unwrap().remove("text");
+        photo_caption["photo"] =
+            json!([{"file_id": "img", "file_unique_id": "u-img", "width": 2, "height": 2}]);
+        photo_caption["caption"] = json!("Посмотри, Бот, что тут");
+        assert!(addressed(
+            &serde_json::from_value(photo_caption).unwrap(),
+            UserId(99),
+            "helper_bot",
+            &names,
+            &commands
+        ));
+
+        let mut forwarded = serde_json::to_value(message(2, "Привет, Bot, помоги")).unwrap();
+        forwarded["forward_origin"] =
+            json!({"type": "hidden_user", "date": 0, "sender_user_name": "Original"});
+        assert!(!addressed(
+            &serde_json::from_value(forwarded).unwrap(),
+            UserId(99),
+            "helper_bot",
+            &names,
+            &commands
+        ));
     }
 }

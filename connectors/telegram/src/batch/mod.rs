@@ -101,6 +101,7 @@ impl Batcher {
             .any(|s| {
                 s.tags.get("native_coalesce_key").is_some_and(|v| v == base)
                     && s.tags.get("addressed").is_some_and(|v| v == "true")
+                    && s.tags.get("scope_invalid").is_none_or(|v| v != "true")
             })
     }
 
@@ -392,5 +393,48 @@ mod tests {
         let source = b.drain_all().pop().unwrap().source.unwrap();
         assert_eq!(source.tags["addressed"], "true");
         assert_eq!(source.tags["sender_id"], "7");
+    }
+
+    #[test]
+    fn addressed_base_matches_only_valid_addressed_batches() {
+        let mut b = batcher();
+        b.push_text("k1".into(), "-42", "part".into(), None, Instant::now());
+        b.annotate(
+            "k1",
+            MessageSource {
+                tags: HashMap::from([
+                    ("native_coalesce_key".into(), "mg:-42:7:alb1".into()),
+                    ("addressed".into(), "true".into()),
+                ]),
+                ..MessageSource::default()
+            },
+        );
+        b.push_text("k2".into(), "-42", "part".into(), None, Instant::now());
+        b.annotate(
+            "k2",
+            MessageSource {
+                tags: HashMap::from([
+                    ("native_coalesce_key".into(), "mg:-42:7:alb2".into()),
+                    ("addressed".into(), "false".into()),
+                ]),
+                ..MessageSource::default()
+            },
+        );
+        b.push_text("k3".into(), "-42", "part".into(), None, Instant::now());
+        b.annotate(
+            "k3",
+            MessageSource {
+                tags: HashMap::from([
+                    ("native_coalesce_key".into(), "mg:-42:7:alb3".into()),
+                    ("addressed".into(), "true".into()),
+                    ("scope_invalid".into(), "true".into()),
+                ]),
+                ..MessageSource::default()
+            },
+        );
+        assert!(b.addressed_base("mg:-42:7:alb1"));
+        assert!(!b.addressed_base("mg:-42:8:alb1"));
+        assert!(!b.addressed_base("mg:-42:7:alb2"));
+        assert!(!b.addressed_base("mg:-42:7:alb3"));
     }
 }
