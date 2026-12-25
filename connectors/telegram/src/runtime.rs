@@ -312,7 +312,19 @@ impl TelegramConnector {
                         if let UpdateKind::Message(msg) = update.kind {
                             if migrate(&self.acl, &msg) { continue; }
                             let chat = msg.chat.id.0.to_string();
-                            let preflight_frame = PreflightFrame::from_message(verified_bot.clone(), update_id, &msg, &groups, &self.commands.read().unwrap());
+                            let base = coalesce_key(&msg, &chat);
+                            let continued_addressed = msg.media_group_id().is_some()
+                                && base.as_deref().is_some_and(|base| {
+                                    batcher.addressed_base(base) || media.addressed(base)
+                                });
+                            let preflight_frame = PreflightFrame::from_message(
+                                verified_bot.clone(),
+                                update_id,
+                                &msg,
+                                &groups,
+                                &self.commands.read().unwrap(),
+                                continued_addressed,
+                            );
                             let host_admission = preflight(&self, &bot, preflight_frame).await;
                             if let Some(actor_id) = actor_id(&msg) {
                                 host_menus.refresh(&bot, self.policy.as_ref(), VerifiedActor { bot:verified_bot.clone(), actor_id, actor_is_bot:msg.from.as_ref().is_some_and(|actor|actor.is_bot), chat_id:msg.chat.id.0, chat_type:chat_type(&msg) }).await;
@@ -330,10 +342,11 @@ impl TelegramConnector {
                             };
                             source.proof = self.authority.as_ref().and_then(|authority|
                                 message_proof(authority, &self.id, &msg, trust.map(|t| t.0)));
-                            let base=coalesce_key(&msg,&chat);
-                            if let Some(base)=&base {
-                                if self.policy.is_some()&&(batcher.addressed_base(base)||media.addressed(base)){source.tags.insert("addressed".into(),"true".into());}
-                                source.tags.insert("native_coalesce_key".into(),base.clone());
+                            if let Some(base) = &base {
+                                if self.policy.is_some() && continued_addressed {
+                                    source.tags.insert("addressed".into(), "true".into());
+                                }
+                                source.tags.insert("native_coalesce_key".into(), base.clone());
                             }
                             source.tags.insert("update_id".into(),update_id.to_string());
                             source.tags.insert("message_date".into(),msg.date.timestamp().to_string());
